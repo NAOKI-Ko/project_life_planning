@@ -1,6 +1,8 @@
+import { fromDateStr } from '~/utils/date'
+
 export function calcAge(birthDate: string): number {
   if (!birthDate) return 0
-  const birth = new Date(birthDate)
+  const birth = fromDateStr(birthDate)
   const today = new Date()
   let age = today.getFullYear() - birth.getFullYear()
   const m = today.getMonth() - birth.getMonth()
@@ -9,12 +11,12 @@ export function calcAge(birthDate: string): number {
 }
 
 export function targetDate(birthDate: string, targetAge: number): Date {
-  const birth = new Date(birthDate)
+  const birth = fromDateStr(birthDate)
   return new Date(birth.getFullYear() + targetAge, birth.getMonth(), birth.getDate())
 }
 
 export function healthDate(birthDate: string, healthAge: number): Date {
-  const birth = new Date(birthDate)
+  const birth = fromDateStr(birthDate)
   return new Date(birth.getFullYear() + healthAge, birth.getMonth(), birth.getDate())
 }
 
@@ -34,7 +36,7 @@ export function remainingHours(birthDate: string, targetAge: number): number {
 
 export function passedPct(birthDate: string, targetAge: number): number {
   if (!birthDate) return 0
-  const birth = new Date(birthDate)
+  const birth = fromDateStr(birthDate)
   const end = targetDate(birthDate, targetAge)
   const total = end.getTime() - birth.getTime()
   const passed = Date.now() - birth.getTime()

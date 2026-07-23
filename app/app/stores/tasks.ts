@@ -5,10 +5,6 @@ import type { Task } from '~/types'
 
 export type FilterType = 'all' | 'todo' | 'in_progress' | 'high' | 'done'
 
-function taskDateValue(task: Task): string {
-  return task.date ?? task.deadline ?? '9999-12-31'
-}
-
 export const useTasksStore = defineStore('tasks', () => {
   const { $repo } = useNuxtApp()
   const skillsStore = useSkillsStore()
@@ -47,18 +43,22 @@ export const useTasksStore = defineStore('tasks', () => {
 
   const filteredTasks = computed(() => {
     return searchedTasks.value.filter((task) => {
-      if (filter.value === 'todo') return !task.done && task.status === 'todo'
-      if (filter.value === 'in_progress') return !task.done && task.status === 'in_progress'
-      if (filter.value === 'high') return !task.done && task.pri <= 2
+      if (filter.value === 'todo') return !task.done && !task.deferred && task.status === 'todo'
+      if (filter.value === 'in_progress') return !task.done && !task.deferred && task.status === 'in_progress'
+      if (filter.value === 'high') return !task.done && !task.deferred && task.pri <= 2
       if (filter.value === 'done') return task.done
-      return !task.done
+      return !task.done && !task.deferred
     })
   })
 
   const sortedTasks = computed(() => {
     return [...filteredTasks.value].sort((a, b) => {
-      const dateCompare = taskDateValue(a).localeCompare(taskDateValue(b))
-      if (dateCompare !== 0) return dateCompare
+      if (a.done !== b.done) return a.done ? 1 : -1
+      if (Boolean(a.deadline) !== Boolean(b.deadline)) return a.deadline ? -1 : 1
+      if (a.deadline && b.deadline) {
+        const deadlineCompare = a.deadline.localeCompare(b.deadline)
+        if (deadlineCompare !== 0) return deadlineCompare
+      }
       return a.pri - b.pri
     })
   })
@@ -82,10 +82,10 @@ export const useTasksStore = defineStore('tasks', () => {
   const counts = computed<Record<FilterType, number>>(() => {
     const base = searchedTasks.value
     return {
-      all: base.filter(task => !task.done).length,
-      todo: base.filter(task => !task.done && task.status === 'todo').length,
-      in_progress: base.filter(task => !task.done && task.status === 'in_progress').length,
-      high: base.filter(task => !task.done && task.pri <= 2).length,
+      all: base.filter(task => !task.done && !task.deferred).length,
+      todo: base.filter(task => !task.done && !task.deferred && task.status === 'todo').length,
+      in_progress: base.filter(task => !task.done && !task.deferred && task.status === 'in_progress').length,
+      high: base.filter(task => !task.done && !task.deferred && task.pri <= 2).length,
       done: base.filter(task => task.done).length,
     }
   })
@@ -101,8 +101,22 @@ export const useTasksStore = defineStore('tasks', () => {
     return updated
   }
 
+  async function setStatus(id: string, status: Task['status']) {
+    const current = tasks.value.find(task => task.id === id)
+    if (!current) return null
+    if (status === 'done') return completeTask(id)
+    return updateTask(id, {
+      status,
+      done: false,
+      completedDate: undefined,
+    })
+  }
+
   async function resetRoutines() {
-    const routineTasks = tasks.value.filter(task => task.routine)
+    const today = todayStr()
+    const routineTasks = tasks.value.filter(
+      task => task.routine && task.done && task.completedDate !== today,
+    )
     const updatedTasks = await Promise.all(
       routineTasks.map(task =>
         $repo.tasks.update(task.id, {
@@ -138,6 +152,7 @@ export const useTasksStore = defineStore('tasks', () => {
     addTask,
     updateTask,
     completeTask,
+    setStatus,
     resetRoutines,
     deleteTask,
   }

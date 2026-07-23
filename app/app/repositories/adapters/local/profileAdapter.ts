@@ -8,6 +8,7 @@ const DEFAULT_PROFILE: Profile = {
   targetAge: 90,
   healthAge: 75,
   remindersEnabled: true,
+  reminderTime: '08:00',
 }
 
 export function createLocalProfileRepository(): ProfileRepository {
@@ -16,7 +17,8 @@ export function createLocalProfileRepository(): ProfileRepository {
       if (import.meta.server) return null
       try {
         const raw = localStorage.getItem(KEY)
-        return raw ? (JSON.parse(raw) as Profile) : null
+        if (!raw) return null
+        return { ...DEFAULT_PROFILE, ...(JSON.parse(raw) as Partial<Profile>) }
       } catch {
         return null
       }

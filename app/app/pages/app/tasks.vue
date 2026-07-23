@@ -1,779 +1,310 @@
 <script setup lang="ts">
+import AppPageHeader from '~/components/common/AppPageHeader.vue'
 import GanttView from '~/components/gantt/GanttView.vue'
 import GoalsView from '~/components/goals/GoalsView.vue'
 import SkillsView from '~/components/skills/SkillsView.vue'
 import TaskEditModal from '~/components/tasks/TaskEditModal.vue'
+import TaskViewModal from '~/components/tasks/TaskViewModal.vue'
 import { useGoalsStore } from '~/stores/goals'
 import { useSkillsStore } from '~/stores/skills'
 import { useTasksStore, type FilterType } from '~/stores/tasks'
 import { useUiStore } from '~/stores/ui'
+import { PRI_COL, PRI_LBL } from '~/constants/theme'
 import type { Task, TaskStatus } from '~/types'
 
 definePageMeta({ layout: 'app' })
+
+type Segment = 'tasks' | 'goals' | 'schedule' | 'skills'
+interface TaskSection { key: string, label: string, color: string, tasks: Task[] }
+interface Particle { id: number, x: number, y: number, color: string, size: number, angle: number, dist: number }
+interface GoalsViewApi { openCreate: (type?: 'short' | 'long') => void }
 
 const goalsStore = useGoalsStore()
 const skillsStore = useSkillsStore()
 const tasksStore = useTasksStore()
 const ui = useUiStore()
-const editingTask = ref<Task | null>(null)
-const showModal = ref(false)
+
+const seg = ref<Segment>('tasks')
+const viewTaskId = ref<string | null>(null)
+const editTaskId = ref<string | null>(null)
+const showEditModal = ref(false)
+const goalsViewRef = ref<GoalsViewApi | null>(null)
 
 onMounted(async () => {
-  await Promise.all([
-    tasksStore.load(),
-    goalsStore.load(),
-    skillsStore.load(),
-  ])
+  await Promise.all([tasksStore.load(), goalsStore.load(), skillsStore.load()])
 })
 
-const seg = ref<'tasks' | 'goals' | 'schedule' | 'skills'>('tasks')
+const selectedTask = computed(() => tasksStore.tasks.find(task => task.id === viewTaskId.value) ?? null)
+const editingTask = computed(() => tasksStore.tasks.find(task => task.id === editTaskId.value) ?? null)
 
-const FILTERS: Array<{ key: FilterType, label: string }> = [
-  { key: 'all', label: 'すべて' },
-  { key: 'todo', label: '未着手' },
-  { key: 'in_progress', label: '進行中' },
-  { key: 'high', label: '高優先度' },
-  { key: 'done', label: '完了' },
+const FILTERS: Array<{ key: FilterType, label: string, color: string }> = [
+  { key: 'all', label: 'すべて', color: '#78716C' },
+  { key: 'todo', label: '未着手', color: '#A8A29E' },
+  { key: 'in_progress', label: '進行中', color: '#EA580C' },
+  { key: 'high', label: '高優先度', color: '#DC2626' },
+  { key: 'done', label: '完了', color: '#15803D' },
 ]
 
-const SEGS: Array<{ key: typeof seg.value, label: string }> = [
+const SEGS: Array<{ key: Segment, label: string }> = [
   { key: 'tasks', label: 'タスク' },
   { key: 'goals', label: '目標' },
   { key: 'schedule', label: 'スケジュール' },
   { key: 'skills', label: 'スキル' },
 ]
 
-const PRI_COL = ['#DC2626', '#B45309', '#EA580C', '#15803D', '#A8A29E'] as const
-const PRI_LBL = ['最高', '高', '中', '低', 'その他'] as const
-
-interface Particle {
-  id: number
-  x: number
-  y: number
-  color: string
-  size: number
-  angle: number
-  dist: number
-}
-
-const particles = ref<Particle[]>([])
-let pId = 0
-const COLORS = ['#F97316', '#EAB308', '#EA580C', '#16A34A', '#3B82F6', '#8B5CF6'] as const
-
-function particleStyle(particle: Particle): Record<string, string> {
-  return {
-    position: 'fixed',
-    left: `${particle.x}px`,
-    top: `${particle.y}px`,
-    width: `${particle.size}px`,
-    height: `${particle.size}px`,
-    borderRadius: '50%',
-    background: particle.color,
-    pointerEvents: 'none',
-    zIndex: '9998',
-    animation: 'particle-fly 900ms ease-out forwards',
-    '--dx': `${Math.cos((particle.angle * Math.PI) / 180) * particle.dist}px`,
-    '--dy': `${Math.sin((particle.angle * Math.PI) / 180) * particle.dist}px`,
+const taskSections = computed<TaskSection[]>(() => {
+  const base = tasksStore.sortedTasks
+  const sections: TaskSection[] = []
+  const dated = base.filter(task => Boolean(task.deadline || task.date))
+  const undated = base.filter(task => !task.deadline && !task.date)
+  if (dated.length) sections.push({ key: 'dated', label: '期日・優先順', color: '#A8A29E', tasks: dated })
+  if (undated.length) sections.push({ key: 'undated', label: '期日未設定', color: '#A8A29E', tasks: undated })
+  if (tasksStore.filter === 'all' && tasksStore.deferredTasks.length) {
+    sections.push({ key: 'deferred', label: '先送り中', color: '#B45309', tasks: tasksStore.deferredTasks })
   }
+  return sections
+})
+
+function taskGoal(task: Task) {
+  return goalsStore.goals.find(goal => goal.id === task.goalId)
 }
 
-function burst(el: HTMLElement) {
-  const rect = el.getBoundingClientRect()
-  const cx = rect.left + rect.width / 2
-  const cy = rect.top + rect.height / 2
-  const newParticles: Particle[] = Array.from({ length: 16 }, () => ({
-    id: pId++,
-    x: cx,
-    y: cy,
-    color: COLORS[Math.floor(Math.random() * COLORS.length)] ?? '#F97316',
-    size: 4 + Math.random() * 4,
-    angle: Math.random() * 360,
-    dist: 40 + Math.random() * 40,
-  }))
-  particles.value.push(...newParticles)
-  setTimeout(() => {
-    const ids = new Set(newParticles.map(particle => particle.id))
-    particles.value = particles.value.filter(particle => !ids.has(particle.id))
-  }, 900)
-}
-
-const swipingId = ref<string | null>(null)
-const swipeX = ref(0)
-const startX = ref(0)
-const completing = ref<Set<string>>(new Set())
-
-function eventTargetElement(event: Event): HTMLElement | null {
-  return event.currentTarget instanceof HTMLElement ? event.currentTarget : null
-}
-
-function onTouchStart(event: TouchEvent, id: string) {
-  const firstTouch = event.touches[0]
-  if (!firstTouch || completing.value.has(id)) return
-  swipingId.value = id
-  startX.value = firstTouch.clientX
-  swipeX.value = 0
-}
-
-async function onTouchMove(event: TouchEvent, id: string) {
-  const firstTouch = event.touches[0]
-  const row = eventTargetElement(event)
-  if (!firstTouch || !row || swipingId.value !== id || completing.value.has(id)) return
-
-  const dx = firstTouch.clientX - startX.value
-  swipeX.value = Math.min(0, dx)
-
-  if (dx < -80) {
-    completing.value.add(id)
-    swipingId.value = null
-    swipeX.value = 0
-    burst(row)
-    await tasksStore.completeTask(id)
-    ui.showToast('✅ 完了！')
-    completing.value.delete(id)
-  }
-}
-
-function onTouchEnd() {
-  swipingId.value = null
-  swipeX.value = 0
-}
-
-async function completeByButton(id: string, event: MouseEvent) {
-  const row = eventTargetElement(event)
-  if (row) burst(row)
-  await tasksStore.completeTask(id)
-  ui.showToast('✅ 完了！')
-}
-
-function rowTranslate(id: string) {
-  if (swipingId.value === id) return `translateX(${swipeX.value}px)`
-  return 'translateX(0)'
-}
-
-function priColor(pri: Task['pri']) {
-  return PRI_COL[pri - 1] ?? '#A8A29E'
-}
-
-function priLabel(pri: Task['pri']) {
-  return PRI_LBL[pri - 1] ?? 'その他'
-}
-
-function statusLabel(status: TaskStatus) {
+function statusLabel(status: TaskStatus): string {
   if (status === 'done') return '完了'
   if (status === 'in_progress') return '進行中'
   return '未着手'
 }
 
-function statusBg(status: TaskStatus) {
-  if (status === 'done') return '#BBF7D0'
-  if (status === 'in_progress') return '#FDE68A'
-  return 'rgba(234,88,12,.1)'
-}
-
-function statusColor(status: TaskStatus) {
+function statusColor(status: TaskStatus): string {
   if (status === 'done') return '#15803D'
-  if (status === 'in_progress') return '#B45309'
-  return '#EA580C'
+  if (status === 'in_progress') return '#EA580C'
+  return '#78716C'
 }
 
-async function cycleStatus(task: Task) {
-  const next: Record<TaskStatus, TaskStatus> = {
-    todo: 'in_progress',
-    in_progress: 'done',
-    done: 'todo',
+function statusBackground(status: TaskStatus): string {
+  if (status === 'done') return '#BBF7D0'
+  if (status === 'in_progress') return '#FFE4C4'
+  return 'rgba(91,95,239,.08)'
+}
+
+function leftColor(task: Task): string {
+  if (task.done) return '#15803D'
+  if (task.status === 'in_progress') return '#EA580C'
+  if (task.pri <= 2) return '#DC2626'
+  return 'rgba(234,88,12,.28)'
+}
+
+async function changeStatus(task: Task, event: Event) {
+  const target = event.target instanceof HTMLSelectElement ? event.target : null
+  const status = target?.value
+  if (status !== 'todo' && status !== 'in_progress' && status !== 'done') return
+  await tasksStore.setStatus(task.id, status)
+}
+
+function openTask(task: Task) {
+  if (suppressClickId.value === task.id) return
+  viewTaskId.value = task.id
+}
+
+function openEdit(task: Task | null) {
+  editTaskId.value = task?.id ?? null
+  showEditModal.value = true
+}
+
+const particles = ref<Particle[]>([])
+const PARTICLE_COLORS = ['#EA580C', '#EAB308', '#15803D', '#0284C7', '#DC2626', '#FFFFFF'] as const
+let particleId = 0
+
+function burst(x: number, y: number) {
+  const created: Particle[] = Array.from({ length: 16 }, (_, i) => ({
+    id: particleId++, x, y,
+    color: PARTICLE_COLORS[i % PARTICLE_COLORS.length] ?? '#EA580C',
+    size: 4 + Math.random() * 5,
+    angle: (360 * i) / 16 + Math.random() * 20,
+    dist: 36 + Math.random() * 46,
+  }))
+  particles.value.push(...created)
+  setTimeout(() => {
+    const ids = new Set(created.map(item => item.id))
+    particles.value = particles.value.filter(item => !ids.has(item.id))
+  }, 900)
+}
+
+function particleStyle(item: Particle): Record<string, string> {
+  return {
+    left: `${item.x}px`, top: `${item.y}px`, width: `${item.size}px`, height: `${item.size}px`, background: item.color,
+    '--dx': `${Math.cos(item.angle * Math.PI / 180) * item.dist}px`,
+    '--dy': `${Math.sin(item.angle * Math.PI / 180) * item.dist}px`,
   }
-  await tasksStore.updateTask(task.id, { status: next[task.status] })
 }
 
-async function handleResetRoutines() {
+async function completeTask(id: string, x?: number, y?: number) {
+  const task = tasksStore.tasks.find(item => item.id === id)
+  if (!task || task.done) return
+  await tasksStore.completeTask(id)
+  if (x !== undefined && y !== undefined) burst(x, y)
+  ui.showToast(`「${task.text}」完了！`)
+  viewTaskId.value = null
+}
+
+function completeFromButton(id: string, event: MouseEvent) {
+  const el = event.currentTarget instanceof HTMLElement ? event.currentTarget : null
+  const rect = el?.getBoundingClientRect()
+  completeTask(id, rect ? rect.left + rect.width / 2 : undefined, rect ? rect.top + rect.height / 2 : undefined)
+}
+
+const swipingId = ref<string | null>(null)
+const touchStartX = ref(0)
+const swipeOffset = ref(0)
+const suppressClickId = ref<string | null>(null)
+
+function touchStart(event: TouchEvent, id: string) {
+  const touch = event.touches[0]
+  if (!touch) return
+  swipingId.value = id
+  touchStartX.value = touch.clientX
+  swipeOffset.value = 0
+}
+
+function touchMove(event: TouchEvent, id: string) {
+  const touch = event.touches[0]
+  if (!touch || swipingId.value !== id) return
+  swipeOffset.value = Math.max(-82, Math.min(0, touch.clientX - touchStartX.value))
+}
+
+function touchEnd(event: TouchEvent, task: Task) {
+  const touch = event.changedTouches[0]
+  const shouldComplete = Boolean(touch && touch.clientX - touchStartX.value < -80)
+  swipingId.value = null
+  swipeOffset.value = 0
+  if (!touch || !shouldComplete) return
+  suppressClickId.value = task.id
+  completeTask(task.id, touch.clientX, touch.clientY)
+  setTimeout(() => { suppressClickId.value = null }, 350)
+}
+
+async function resetRoutines() {
   await tasksStore.resetRoutines()
-  ui.showToast('🔄 ルーティンをリセットしました')
-}
-
-async function deferTask(id: string) {
-  await tasksStore.updateTask(id, { deferred: true })
-  ui.showToast('先送りにしました')
-}
-
-function openCreateModal() {
-  editingTask.value = null
-  showModal.value = true
-}
-
-function openEditModal(task: Task) {
-  editingTask.value = task
-  showModal.value = true
+  ui.showToast('ルーティンをリセットしました')
 }
 </script>
 
 <template>
-  <div style="display:flex;flex-direction:column;height:100%;background:#FFF8F0">
-    <div
-      v-for="particle in particles"
-      :key="particle.id"
-      :style="particleStyle(particle)"
-    />
+  <div class="page">
+    <AppPageHeader title="タスク">
+      <template #right>
+        <button class="header-action" type="button" aria-label="ルーティンをリセット" @click="resetRoutines">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#EA580C" stroke-width="1.8" stroke-linecap="round"><path d="M1 4v6h6M23 20v-6h-6" /><path d="M20.49 9A9 9 0 005.64 5.64L1 10M23 14l-4.64 4.36A9 9 0 013.51 15" /></svg>
+        </button>
+      </template>
+    </AppPageHeader>
 
-    <div
-      style="display:flex;align-items:center;justify-content:flex-end;
-        padding:8px 14px 0;flex-shrink:0"
-    >
-      <button
-        style="font-size:11px;color:#EA580C;background:#FFE4C4;
-          border:none;border-radius:9px;padding:5px 12px;
-          cursor:pointer;font-family:inherit;font-weight:700"
-        type="button"
-        @click="handleResetRoutines"
-      >
-        🔄 ルーティンリセット
-      </button>
+    <div class="segments">
+      <button v-for="item in SEGS" :key="item.key" :class="{ active: seg === item.key }" type="button" @click="seg = item.key">{{ item.label }}</button>
     </div>
 
-    <div
-      style="display:flex;background:#FFE4C4;border-radius:12px;
-        padding:3px;gap:2px;flex-shrink:0;margin:10px 14px 0"
-    >
-      <button
-        v-for="item in SEGS"
-        :key="item.key"
-        :style="{
-          flex: 1,
-          padding: '7px 0',
-          fontSize: '11px',
-          border: 'none',
-          borderRadius: '9px',
-          background: seg === item.key ? 'white' : 'transparent',
-          color: seg === item.key ? '#EA580C' : '#A8A29E',
-          fontWeight: seg === item.key ? '700' : '400',
-          cursor: 'pointer',
-          fontFamily: 'inherit',
-          boxShadow: seg === item.key ? '0 2px 6px rgba(91,95,239,.15)' : 'none',
-        }"
-        type="button"
-        @click="seg = item.key"
-      >
-        {{ item.label }}
-      </button>
-    </div>
-
-    <div
-      v-if="seg === 'tasks'"
-      style="flex:1;overflow-y:auto;display:flex;flex-direction:column"
-    >
-      <div style="padding:12px 16px 8px;background:white;flex-shrink:0">
-        <input
-          v-model="tasksStore.search"
-          placeholder="🔍 タスクを検索..."
-          :style="{
-            width: '100%',
-            padding: '10px 14px',
-            borderRadius: '12px',
-            border: 'none',
-            background: '#F5F5F4',
-            fontSize: '13px',
-            fontFamily: 'inherit',
-            outline: 'none',
-            boxSizing: 'border-box',
-            color: '#1C1917',
-          }"
-        >
-      </div>
-
-      <div
-        style="display:flex;gap:5px;padding:0 14px 10px;
-          overflow-x:auto;flex-shrink:0;background:white"
-      >
+    <div v-if="seg === 'tasks'" class="scroll tasks-scroll">
+      <div class="search"><span>⌕</span><input v-model="tasksStore.search" placeholder="タスクを検索..."></div>
+      <div class="filters">
         <button
-          v-for="f in FILTERS"
-          :key="f.key"
+          v-for="item in FILTERS"
+          :key="item.key"
           :style="{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '5px',
-            padding: '8px 14px',
-            borderRadius: '20px',
-            border: 'none',
-            background: tasksStore.filter === f.key ? '#EA580C' : 'white',
-            color: tasksStore.filter === f.key ? 'white' : '#78716C',
-            fontSize: '11px',
-            fontWeight: '700',
-            cursor: 'pointer',
-            fontFamily: 'inherit',
-            whiteSpace: 'nowrap',
-            flexShrink: 0,
+            background: tasksStore.filter === item.key ? item.color : '#FFE4C4',
+            color: tasksStore.filter === item.key ? 'white' : item.color,
           }"
           type="button"
-          @click="tasksStore.filter = f.key"
+          @click="tasksStore.filter = item.key"
         >
-          {{ f.label }}
-          <span
-            :style="{
-              background: tasksStore.filter === f.key
-                ? 'rgba(255,255,255,.3)' : 'rgba(234,88,12,.12)',
-              color: tasksStore.filter === f.key ? 'white' : '#EA580C',
-              padding: '0 6px',
-              borderRadius: '8px',
-              fontSize: '10px',
-              fontWeight: '700',
-            }"
-          >
-            {{ tasksStore.counts[f.key] }}
-          </span>
+          {{ item.label }}
+          <span :style="{ background: tasksStore.filter === item.key ? 'rgba(255,255,255,.3)' : 'rgba(255,255,255,.6)' }">{{ tasksStore.counts[item.key] }}</span>
         </button>
       </div>
 
-      <div style="flex:1;overflow-y:auto;padding:0 16px 16px">
-        <template v-if="tasksStore.activeTasks.length > 0">
-          <div
-            style="font-size:10px;font-weight:700;color:#A8A29E;
-              padding:10px 14px 4px;letter-spacing:.5px"
-          >
-            期日・優先順
-          </div>
-          <div
-            style="background:white;border-radius:16px;overflow:hidden;margin-bottom:10px"
-          >
-            <div
-              v-for="task in tasksStore.activeTasks"
-              :key="task.id"
-              style="position:relative;overflow:hidden"
-              @touchstart="event => onTouchStart(event, task.id)"
-              @touchmove="event => onTouchMove(event, task.id)"
-              @touchend="onTouchEnd"
-            >
-              <div
-                style="position:absolute;inset:0;background:linear-gradient(135deg,#16A34A,#4ADE80);
-                  display:flex;align-items:center;justify-content:flex-end;
-                  padding-right:20px"
-              >
-                <span style="font-size:20px">✅</span>
-              </div>
-
-              <div
-                :style="{
-                  transform: rowTranslate(task.id),
-                  transition: swipingId === task.id ? 'none' : 'transform .3s',
-                  background: 'white',
-                  padding: '11px 13px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '10px',
-                  borderBottom: '1px solid rgba(234,88,12,.08)',
-                }"
-                @click="openEditModal(task)"
-              >
-                <button
-                  :style="{
-                    width: '22px',
-                    height: '22px',
-                    borderRadius: '50%',
-                    border: '2px solid',
-                    borderColor: task.done ? '#16A34A' : priColor(task.pri),
-                    background: task.done ? '#16A34A' : 'white',
-                    flexShrink: 0,
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    fontSize: '12px',
-                  }"
-                  type="button"
-                  @click.stop="event => completeByButton(task.id, event)"
-                >
-                  <span v-if="task.done" style="color:white">✓</span>
-                </button>
-
-                <div style="flex:1;min-width:0">
-                  <div
-                    :style="{
-                      fontSize: '13px',
-                      fontWeight: '600',
-                      color: task.done ? '#A8A29E' : '#1C1917',
-                      textDecoration: task.done ? 'line-through' : 'none',
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                    }"
-                  >
-                    {{ task.text }}
-                  </div>
-                  <div
-                    v-if="task.date || task.time || task.deadline || task.aiEffort"
-                    style="display:flex;gap:6px;margin-top:2px;flex-wrap:wrap"
-                  >
-                    <span v-if="task.date" style="font-size:10px;color:#A8A29E">
-                      📅 {{ task.date }}
-                    </span>
-                    <span v-if="task.time" style="font-size:10px;color:#A8A29E">
-                      🕐 {{ task.time }}
-                    </span>
-                    <span v-if="task.deadline" style="font-size:10px;color:#DC2626">
-                      ⏰ {{ task.deadline }}
-                    </span>
-                    <span v-if="task.aiEffort" style="font-size:10px;color:#A8A29E">
-                      ⏱ {{ task.aiEffort }}
-                    </span>
-                  </div>
-                </div>
-
-                <button
-                  v-if="!task.deferred && !task.done"
-                  style="font-size:10px;font-weight:700;padding:3px 8px;
-                    border-radius:7px;border:none;background:#FEF3C7;
-                    color:#B45309;flex-shrink:0;cursor:pointer;font-family:inherit"
-                  type="button"
-                  @click.stop="deferTask(task.id)"
-                >
-                  後回し
-                </button>
-
-                <button
-                  :style="{
-                    fontSize: '10px',
-                    fontWeight: '700',
-                    padding: '3px 8px',
-                    borderRadius: '7px',
-                    border: 'none',
-                    background: statusBg(task.status),
-                    color: statusColor(task.status),
-                    flexShrink: 0,
-                    cursor: 'pointer',
-                    fontFamily: 'inherit',
-                  }"
-                  type="button"
-                  @click.stop="cycleStatus(task)"
-                >
-                  {{ statusLabel(task.status) }}
-                </button>
-
-                <span
-                  :style="{
-                    fontSize: '10px',
-                    fontWeight: '700',
-                    padding: '3px 7px',
-                    borderRadius: '6px',
-                    background: `${priColor(task.pri)}22`,
-                    color: priColor(task.pri),
-                    flexShrink: 0,
-                  }"
-                >
-                  {{ priLabel(task.pri) }}
-                </span>
-              </div>
-            </div>
-          </div>
-        </template>
-
-        <template v-if="tasksStore.undatedTasks.length > 0">
-          <div
-            style="font-size:10px;font-weight:700;color:#A8A29E;
-              padding:10px 14px 4px;letter-spacing:.5px"
-          >
-            期日未設定
-          </div>
-          <div
-            style="background:white;border-radius:16px;overflow:hidden;margin-bottom:10px"
-          >
-            <div
-              v-for="task in tasksStore.undatedTasks"
-              :key="task.id"
-              style="position:relative;overflow:hidden"
-              @touchstart="event => onTouchStart(event, task.id)"
-              @touchmove="event => onTouchMove(event, task.id)"
-              @touchend="onTouchEnd"
-            >
-              <div
-                style="position:absolute;inset:0;background:linear-gradient(135deg,#16A34A,#4ADE80);
-                  display:flex;align-items:center;justify-content:flex-end;
-                  padding-right:20px"
-              >
-                <span style="font-size:20px">✅</span>
-              </div>
-              <div
-                :style="{
-                  transform: rowTranslate(task.id),
-                  transition: swipingId === task.id ? 'none' : 'transform .3s',
-                  background: 'white',
-                  padding: '11px 13px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '10px',
-                  borderBottom: '1px solid rgba(234,88,12,.08)',
-                }"
-                @click="openEditModal(task)"
-              >
-                <button
-                  :style="{
-                    width: '22px',
-                    height: '22px',
-                    borderRadius: '50%',
-                    border: '2px solid',
-                    borderColor: priColor(task.pri),
-                    background: 'white',
-                    flexShrink: 0,
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }"
-                  type="button"
-                  @click.stop="event => completeByButton(task.id, event)"
-                />
-                <div style="flex:1;min-width:0">
-                  <div
-                    style="font-size:13px;font-weight:600;color:#1C1917;
-                      white-space:nowrap;overflow:hidden;text-overflow:ellipsis"
-                  >
-                    {{ task.text }}
-                  </div>
-                </div>
-                <button
-                  v-if="!task.deferred && !task.done"
-                  style="font-size:10px;font-weight:700;padding:3px 8px;
-                    border-radius:7px;border:none;background:#FEF3C7;
-                    color:#B45309;flex-shrink:0;cursor:pointer;font-family:inherit"
-                  type="button"
-                  @click.stop="deferTask(task.id)"
-                >
-                  後回し
-                </button>
-                <button
-                  :style="{
-                    fontSize: '10px',
-                    fontWeight: '700',
-                    padding: '3px 8px',
-                    borderRadius: '7px',
-                    border: 'none',
-                    background: statusBg(task.status),
-                    color: statusColor(task.status),
-                    flexShrink: 0,
-                    cursor: 'pointer',
-                    fontFamily: 'inherit',
-                  }"
-                  type="button"
-                  @click.stop="cycleStatus(task)"
-                >
-                  {{ statusLabel(task.status) }}
-                </button>
-                <span
-                  :style="{
-                    fontSize: '10px',
-                    fontWeight: '700',
-                    padding: '3px 7px',
-                    borderRadius: '6px',
-                    background: `${priColor(task.pri)}22`,
-                    color: priColor(task.pri),
-                    flexShrink: 0,
-                  }"
-                >
-                  {{ priLabel(task.pri) }}
-                </span>
-              </div>
-            </div>
-          </div>
-        </template>
-
-        <template v-if="tasksStore.filter === 'all' && tasksStore.deferredTasks.length > 0">
-          <div
-            style="font-size:10px;font-weight:700;color:#A8A29E;
-              padding:10px 14px 4px;letter-spacing:.5px"
-          >
-            先送り中
-          </div>
-          <div
-            style="background:white;border-radius:16px;overflow:hidden;margin-bottom:10px"
-          >
-            <div
-              v-for="task in tasksStore.deferredTasks"
-              :key="task.id"
-              style="padding:11px 13px;display:flex;align-items:center;gap:10px;
-                border-bottom:1px solid rgba(234,88,12,.08);opacity:.68;cursor:pointer"
-              @click="openEditModal(task)"
-            >
-              <div style="flex:1;min-width:0">
-                <div
-                  style="font-size:13px;font-weight:600;color:#78716C;
-                    white-space:nowrap;overflow:hidden;text-overflow:ellipsis"
-                >
-                  {{ task.text }}
-                </div>
-              </div>
-              <span
-                style="font-size:10px;font-weight:700;padding:3px 8px;
-                  border-radius:7px;background:#FEF3C7;color:#B45309;flex-shrink:0"
-              >
-                先送り
-              </span>
-              <button
-                :style="{
-                  fontSize: '10px',
-                  fontWeight: '700',
-                  padding: '3px 8px',
-                  borderRadius: '7px',
-                  border: 'none',
-                  background: statusBg(task.status),
-                  color: statusColor(task.status),
-                  flexShrink: 0,
-                  cursor: 'pointer',
-                  fontFamily: 'inherit',
-                }"
-                type="button"
-                @click.stop="cycleStatus(task)"
-              >
-                {{ statusLabel(task.status) }}
-              </button>
-              <span
-                :style="{
-                  fontSize: '10px',
-                  fontWeight: '700',
-                  padding: '3px 7px',
-                  borderRadius: '6px',
-                  background: `${priColor(task.pri)}22`,
-                  color: priColor(task.pri),
-                  flexShrink: 0,
-                }"
-              >
-                {{ priLabel(task.pri) }}
-              </span>
-            </div>
-          </div>
-        </template>
-
-        <template v-if="tasksStore.doneTasks.length > 0 && tasksStore.filter === 'done'">
-          <div
-            style="font-size:10px;font-weight:700;color:#A8A29E;
-              padding:10px 14px 4px;letter-spacing:.5px"
-          >
-            完了済み
-          </div>
-          <div
-            style="background:white;border-radius:16px;overflow:hidden;margin-bottom:10px"
-          >
-            <div
-              v-for="task in tasksStore.doneTasks"
-              :key="task.id"
-              style="padding:11px 13px;display:flex;align-items:center;gap:10px;
-                border-bottom:1px solid rgba(234,88,12,.08);cursor:pointer"
-              @click="openEditModal(task)"
-            >
-              <div
-                style="width:22px;height:22px;border-radius:50%;
-                  background:#16A34A;display:flex;align-items:center;
-                  justify-content:center;flex-shrink:0"
-              >
-                <span style="color:white;font-size:12px">✓</span>
-              </div>
-              <div
-                style="flex:1;font-size:13px;font-weight:600;color:#A8A29E;
-                  text-decoration:line-through;
-                  white-space:nowrap;overflow:hidden;text-overflow:ellipsis"
-              >
-                {{ task.text }}
-              </div>
-              <button
-                :style="{
-                  fontSize: '10px',
-                  fontWeight: '700',
-                  padding: '3px 8px',
-                  borderRadius: '7px',
-                  border: 'none',
-                  background: statusBg(task.status),
-                  color: statusColor(task.status),
-                  flexShrink: 0,
-                  cursor: 'pointer',
-                  fontFamily: 'inherit',
-                }"
-                type="button"
-                @click.stop="cycleStatus(task)"
-              >
-                {{ statusLabel(task.status) }}
-              </button>
-            </div>
-          </div>
-        </template>
-
+      <template v-for="section in taskSections" :key="section.key">
+        <div class="section-label" :style="{ color: section.color }">{{ section.label }}</div>
         <div
-          v-if="
-            tasksStore.activeTasks.length === 0 &&
-              tasksStore.undatedTasks.length === 0 &&
-              tasksStore.deferredTasks.length === 0 &&
-              tasksStore.doneTasks.length === 0
-          "
-          style="text-align:center;padding:60px 20px;color:#A8A29E"
+          v-for="task in section.tasks"
+          :key="task.id"
+          class="swipe-wrap"
+          @touchstart="touchStart($event, task.id)"
+          @touchmove="touchMove($event, task.id)"
+          @touchend="touchEnd($event, task)"
         >
-          <div style="font-size:40px;margin-bottom:12px">
-            ✅
-          </div>
-          <div style="font-size:14px">
-            タスクがありません 🎉
+          <div class="swipe-done">✓ 完了</div>
+          <div
+            class="task-row"
+            :style="{
+              borderLeftColor: leftColor(task),
+              transform: swipingId === task.id ? `translateX(${swipeOffset}px)` : 'translateX(0)',
+              transition: swipingId === task.id ? 'none' : 'transform .18s',
+            }"
+            @click="openTask(task)"
+          >
+            <button
+              class="check"
+              :class="{ done: task.done, progress: task.status === 'in_progress' && !task.done }"
+              type="button"
+              @click.stop="completeFromButton(task.id, $event)"
+            >
+              <span v-if="task.done">✓</span><span v-else-if="task.status === 'in_progress'" class="inner-dot" />
+            </button>
+            <div class="task-body">
+              <div class="task-name" :class="{ done: task.done }"><span v-if="task.routine" class="routine-icon">◷</span>{{ task.text }}</div>
+              <div class="badges">
+                <select
+                  :value="task.status"
+                  :style="{ color: statusColor(task.status), background: statusBackground(task.status) }"
+                  @click.stop
+                  @change="changeStatus(task, $event)"
+                >
+                  <option value="todo">未着手</option><option value="in_progress">進行中</option><option value="done">完了</option>
+                </select>
+                <span v-if="taskGoal(task)" class="goal-badge">🎯{{ taskGoal(task)?.title }}</span>
+                <span v-if="task.aiEffort" class="effort-badge">⏱{{ task.aiEffort }}</span>
+                <span v-if="task.date" class="date-badge">📅{{ task.date }}{{ task.time ? ` ${task.time}` : '' }}</span>
+                <span v-if="task.deadline" class="deadline-badge">🔴{{ task.deadline }}</span>
+                <span v-if="task.pri <= 2 && !task.done" class="priority-badge" :style="{ color: PRI_COL[task.pri - 1], background: `${PRI_COL[task.pri - 1]}14` }">{{ PRI_LBL[task.pri - 1] }}</span>
+                <span v-if="task.deferred" class="deferred-badge">先送り</span>
+              </div>
+            </div>
+            <span class="chevron">›</span>
           </div>
         </div>
+      </template>
+
+      <div v-if="taskSections.length === 0" class="empty">
+        {{ tasksStore.filter === 'done' ? '完了したタスクはありません 🎉' : 'タスクなし 🎉' }}
       </div>
-
-      <button
-        style="position:fixed;bottom:90px;right:calc(50% - 215px + 20px);
-          width:52px;height:52px;border-radius:50%;border:none;
-          background:linear-gradient(135deg,#F97316,#EAB308);
-          color:white;font-size:26px;cursor:pointer;
-          box-shadow:0 4px 16px rgba(234,88,12,.4);
-          display:flex;align-items:center;justify-content:center;
-          z-index:50"
-        type="button"
-        @click="openCreateModal"
-      >
-        +
-      </button>
+      <div class="swipe-hint">← スワイプで完了</div>
     </div>
 
-    <div
-      v-else-if="seg === 'goals'"
-      style="flex:1;overflow-y:auto;background:#FAFAF9"
-    >
-      <GoalsView />
-    </div>
+    <div v-else-if="seg === 'goals'" class="scroll tab-scroll"><GoalsView ref="goalsViewRef" /></div>
+    <div v-else-if="seg === 'schedule'" class="scroll tab-scroll"><GanttView @open-task="openTask" /></div>
+    <div v-else class="scroll tab-scroll"><SkillsView /></div>
 
-    <div
-      v-else-if="seg === 'schedule'"
-      style="flex:1;overflow:hidden;display:flex;flex-direction:column"
-    >
-      <GanttView />
-    </div>
+    <button v-if="seg === 'tasks'" class="fab" type="button" aria-label="タスクを追加" @click="openEdit(null)">＋</button>
+    <button v-else-if="seg === 'goals'" class="fab" type="button" aria-label="目標を追加" @click="goalsViewRef?.openCreate()">＋</button>
 
-    <div
-      v-else-if="seg === 'skills'"
-      style="flex:1;overflow-y:auto;background:#FAFAF9"
-    >
-      <SkillsView />
-    </div>
-
-    <div
-      v-else
-      style="flex:1;display:flex;align-items:center;
-        justify-content:center;color:#A8A29E;font-size:14px"
-    >
-      スケジュール画面（次のタスクで実装）
-    </div>
+    <div v-for="item in particles" :key="item.id" class="particle" :style="particleStyle(item)" />
 
     <Teleport to="body">
+      <TaskViewModal
+        v-if="selectedTask && !showEditModal"
+        :task="selectedTask"
+        @close="viewTaskId = null"
+        @edit="openEdit(selectedTask)"
+        @complete="completeTask"
+      />
       <TaskEditModal
-        v-if="showModal"
+        v-if="showEditModal"
         :task="editingTask"
-        @close="showModal = false"
+        @close="showEditModal = false; editTaskId = null"
       />
     </Teleport>
   </div>
 </template>
 
-<style>
-@keyframes particle-fly {
-  0% {
-    transform: translate(0, 0) scale(1);
-    opacity: 1;
-  }
-
-  100% {
-    transform: translate(var(--dx), var(--dy)) scale(0);
-    opacity: 0;
-  }
-}
+<style scoped>
+.page{display:flex;flex-direction:column;height:100%;background:#FFF8F0;position:relative;overflow:hidden}.header-action{width:32px;height:32px;border-radius:11px;border:none;background:#FFE4C4;cursor:pointer;display:flex;align-items:center;justify-content:center}.segments{display:flex;background:#FFE4C4;border-radius:12px;padding:3px;margin:10px 14px 0;gap:2px;flex-shrink:0}.segments button{flex:1;padding:7px 0;font-size:12px;border:none;background:transparent;border-radius:9px;cursor:pointer;color:#A8A29E;font-weight:400;font-family:inherit}.segments button.active{background:white;color:#EA580C;font-weight:700;box-shadow:0 2px 6px rgba(91,95,239,.15)}.scroll{flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch}.tasks-scroll{padding:10px 14px 100px}.tab-scroll{padding:10px 14px 100px}.search{display:flex;align-items:center;gap:8px;margin-bottom:9px;background:#FFE4C4;border-radius:24px;padding:7px 14px;color:#A8A29E}.search input{flex:1;background:transparent;border:none;outline:none;font-size:12px;color:#1C1917;font-family:inherit}.filters{display:flex;gap:6px;margin-bottom:12px;overflow-x:auto;padding-bottom:2px}.filters button{display:flex;align-items:center;gap:5px;padding:5px 12px;border-radius:20px;border:none;cursor:pointer;font-family:inherit;flex-shrink:0;font-size:11px;font-weight:600}.filters span{font-size:10px;padding:0 6px;border-radius:8px;font-weight:700}.section-label{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;margin:12px 0 6px}.section-label:first-of-type{margin-top:0}.swipe-wrap{position:relative;overflow:hidden;margin-bottom:8px;border-radius:16px}.swipe-done{position:absolute;right:0;top:0;bottom:0;width:82px;background:#15803D;display:flex;align-items:center;justify-content:center;color:white;font-size:12px;font-weight:700}.task-row{display:flex;align-items:center;gap:10px;padding:13px 14px;background:white;box-shadow:0 2px 14px rgba(28,25,23,.07);border-left:3.5px solid;border-radius:16px;cursor:pointer;position:relative;z-index:1}.check{width:20px;height:20px;border-radius:50%;border:2px solid rgba(234,88,12,.28);background:transparent;flex-shrink:0;display:flex;align-items:center;justify-content:center;cursor:pointer;color:white;font-size:11px;padding:0}.check.progress{border-color:#EA580C}.check.done{border-color:#15803D;background:#15803D}.inner-dot{width:7px;height:7px;border-radius:50%;background:#EA580C}.task-body{flex:1;min-width:0}.task-name{font-size:13px;font-weight:600;color:#1C1917;margin-bottom:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.task-name.done{color:#A8A29E;text-decoration:line-through}.routine-icon{color:#0284C7;margin-right:5px}.badges{display:flex;gap:5px;flex-wrap:wrap;align-items:center}.badges select{padding:2px 7px;border-radius:10px;font-size:10px;border:none;font-family:inherit;font-weight:600;max-width:78px}.badges span{font-size:9px;border-radius:7px;white-space:nowrap}.goal-badge{padding:2px 8px;background:#FFE4C4;color:#EA580C;font-weight:600;max-width:100px;overflow:hidden;text-overflow:ellipsis}.effort-badge{color:#0284C7;background:#BAE6FD;padding:2px 7px;font-weight:600}.date-badge{color:#A8A29E}.deadline-badge{color:#DC2626}.priority-badge{padding:2px 7px;font-weight:700}.deferred-badge{padding:2px 7px;background:#FDE68A;color:#B45309;font-weight:700}.chevron{font-size:18px;color:#A8A29E}.empty{text-align:center;padding:34px 0;font-size:13px;color:#A8A29E}.swipe-hint{font-size:10px;color:#A8A29E;text-align:center;margin-top:10px}.fab{position:absolute;bottom:10px;right:14px;width:50px;height:50px;border-radius:50%;background:linear-gradient(135deg,#F97316,#EAB308);border:none;color:white;cursor:pointer;font-size:25px;display:flex;align-items:center;justify-content:center;z-index:30;box-shadow:0 8px 22px rgba(234,88,12,.4)}.particle{position:fixed;border-radius:50%;pointer-events:none;z-index:9998;animation:particle-burst .8s ease-out forwards}@keyframes particle-burst{0%{transform:translate(0,0) scale(1);opacity:1}100%{transform:translate(var(--dx),var(--dy)) scale(0);opacity:0}}
 </style>

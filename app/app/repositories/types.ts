@@ -39,4 +39,5 @@ export interface AsuRepository {
   members: CrudRepository<Member>
   lifeGoals: CrudRepository<LifeGoal>
   profile: ProfileRepository
+  reset(): Promise<void>
 }

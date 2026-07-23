@@ -1,370 +1,239 @@
 <script setup lang="ts">
 import { useGoalsStore } from '~/stores/goals'
 import { useTasksStore } from '~/stores/tasks'
-import { todayStr, fromDateStr, toDateStr } from '~/utils/date'
-import { parseEffortMinutes } from '~/utils/effort'
+import { fromDateStr, todayStr } from '~/utils/date'
 import type { Task } from '~/types'
 
+type Unit = 'day' | 'month' | 'year'
+interface Tick { offset: number, label: string }
+interface Geometry { left: number, width: number, top: number, color: string }
+interface Group { key: string, title: string, color: string, tasks: Task[] }
+interface ChartModel {
+  chartWidth: number
+  todayOffset: number
+  ticks: Tick[]
+  groups: Group[]
+  geometry: Record<string, Geometry>
+  totalHeight: number
+}
+
+const emit = defineEmits<{ openTask: [task: Task] }>()
 const tasksStore = useTasksStore()
 const goalsStore = useGoalsStore()
 
-type Zoom = 'day' | 'month' | 'year'
+const unit = ref<Unit>('day')
+const linkFrom = ref<string | null>(null)
 
-interface ZoomOption {
-  key: Zoom
-  label: string
+const ROW_H = 46
+const GROUP_H = 32
+const LABEL_W = 118
+const GROUP_COLORS = ['#EA580C', '#15803D', '#B45309', '#0284C7', '#EC4899'] as const
+const DAY_WIDTH: Record<Unit, number> = { day: 30, month: 6, year: 1.2 }
+
+function dayDiff(from: Date, to: Date): number {
+  return Math.round((to.getTime() - from.getTime()) / 86400000)
 }
 
-interface GanttGroup {
-  goalId: string | null
-  label: string
-  tasks: Task[]
-}
+const chart = computed<ChartModel | null>(() => {
+  const scheduled = tasksStore.tasks.filter(task => Boolean(task.date))
+  if (!scheduled.length) return null
 
-const zoom = ref<Zoom>('month')
+  const first = scheduled[0]
+  if (!first?.date) return null
+  let minDate = fromDateStr(first.date)
+  let maxDate = fromDateStr(first.deadline || first.date)
+  for (const task of scheduled) {
+    if (!task.date) continue
+    const start = fromDateStr(task.date)
+    const end = fromDateStr(task.deadline || task.date)
+    if (start < minDate) minDate = start
+    if (end > maxDate) maxDate = end
+  }
+  minDate = new Date(minDate)
+  maxDate = new Date(maxDate)
+  if (unit.value === 'day') {
+    minDate.setDate(minDate.getDate() - 2)
+    maxDate.setDate(maxDate.getDate() + 2)
+  } else if (unit.value === 'month') {
+    minDate.setMonth(minDate.getMonth() - 1, 1)
+    maxDate.setMonth(maxDate.getMonth() + 2, 0)
+  } else {
+    minDate = new Date(minDate.getFullYear() - 1, 0, 1)
+    maxDate = new Date(maxDate.getFullYear() + 1, 11, 31)
+  }
 
-const ZOOM_OPTIONS: ZoomOption[] = [
-  { key: 'day', label: '日' },
-  { key: 'month', label: '月' },
-  { key: 'year', label: '年' },
-]
-
-const DAY_W: Record<Zoom, number> = { day: 30, month: 6, year: 1.2 }
-const RANGE: Record<Zoom, number> = { day: 15, month: 75, year: 180 }
-const PRI_COL: Record<Task['pri'], string> = {
-  1: '#DC2626',
-  2: '#EA580C',
-  3: '#CA8A04',
-  4: '#16A34A',
-  5: '#78716C',
-}
-
-const today = todayStr()
-const ROW_H = 36
-const LABEL_W = 90
-
-const dates = computed(() => {
-  const range = RANGE[zoom.value]
-  const base = fromDateStr(today)
-  return Array.from({ length: range * 2 + 1 }, (_, i) => {
-    const d = new Date(base)
-    d.setDate(d.getDate() - range + i)
-    return toDateStr(d)
-  })
-})
-
-const dayW = computed(() => DAY_W[zoom.value])
-const totalW = computed(() => dates.value.length * dayW.value)
-
-function dateToX(dateStr: string): number {
-  const idx = dates.value.indexOf(dateStr)
-  if (idx !== -1) return idx * dayW.value
-
-  const firstDate = dates.value[0]
-  if (!firstDate) return 0
-
-  const base = fromDateStr(firstDate)
-  const target = fromDateStr(dateStr)
-  const diff = Math.round(
-    (target.getTime() - base.getTime()) / (1000 * 60 * 60 * 24),
-  )
-  return diff * dayW.value
-}
-
-const todayX = computed(() => dateToX(today))
-
-function shouldShowLabel(dateStr: string, i: number): boolean {
-  if (zoom.value === 'day') return true
-  if (zoom.value === 'month') return i % 7 === 0 || dateStr === today
-  return i % 30 === 0 || dateStr === today
-}
-
-function dateLabel(dateStr: string): string {
-  const d = fromDateStr(dateStr)
-  if (zoom.value === 'year') return `${d.getFullYear()}/${d.getMonth() + 1}`
-  return `${d.getMonth() + 1}/${d.getDate()}`
-}
-
-function taskBarW(task: { aiEffort?: string }): number {
-  const minutes = parseEffortMinutes(task.aiEffort)
-  const days = Math.max(1, Math.ceil(minutes / 480))
-  return days * dayW.value
-}
-
-function taskColor(task: Task): string {
-  return task.done ? '#16A34A' : PRI_COL[task.pri]
-}
-
-const groupedGoals = computed<GanttGroup[]>(() => {
-  const groups: GanttGroup[] = []
-
-  for (const goal of goalsStore.goals) {
-    const tasks = tasksStore.tasks.filter(
-      task => task.goalId === goal.id && Boolean(task.date),
-    )
-    if (tasks.length > 0) {
-      groups.push({ goalId: goal.id, label: goal.title, tasks })
+  const dayWidth = DAY_WIDTH[unit.value]
+  const totalDays = Math.max(7, dayDiff(minDate, maxDate) + 1)
+  const chartWidth = totalDays * dayWidth
+  const todayOffset = Math.min(Math.max(dayDiff(minDate, fromDateStr(todayStr())), 0), totalDays) * dayWidth
+  const ticks: Tick[] = []
+  if (unit.value === 'day') {
+    for (let i = 0; i < totalDays; i += 4) {
+      const date = new Date(minDate)
+      date.setDate(date.getDate() + i)
+      ticks.push({ offset: i * dayWidth, label: `${date.getMonth() + 1}/${date.getDate()}` })
+    }
+  } else if (unit.value === 'month') {
+    let date = new Date(minDate.getFullYear(), minDate.getMonth(), 1)
+    while (date <= maxDate) {
+      ticks.push({ offset: dayDiff(minDate, date) * dayWidth, label: `${date.getFullYear()}/${date.getMonth() + 1}` })
+      date = new Date(date.getFullYear(), date.getMonth() + 1, 1)
+    }
+  } else {
+    let date = new Date(minDate.getFullYear(), 0, 1)
+    while (date <= maxDate) {
+      ticks.push({ offset: dayDiff(minDate, date) * dayWidth, label: `${date.getFullYear()}年` })
+      date = new Date(date.getFullYear() + 1, 0, 1)
     }
   }
 
-  const noGoalTasks = tasksStore.tasks.filter(task => !task.goalId && Boolean(task.date))
-  if (noGoalTasks.length > 0) {
-    groups.push({ goalId: null, label: 'その他', tasks: noGoalTasks })
+  const grouped = new Map<string, Task[]>()
+  for (const task of scheduled) {
+    const key = task.goalId || 'none'
+    grouped.set(key, [...(grouped.get(key) ?? []), task])
+  }
+  const groups: Group[] = [...grouped.entries()].map(([key, tasks], index) => ({
+    key,
+    title: goalsStore.goals.find(goal => goal.id === key)?.title ?? 'その他のタスク',
+    color: GROUP_COLORS[index % GROUP_COLORS.length] ?? '#EA580C',
+    tasks,
+  }))
+
+  const geometry: Record<string, Geometry> = {}
+  let top = 34
+  for (const group of groups) {
+    top += GROUP_H
+    for (const task of group.tasks) {
+      if (!task.date) continue
+      const start = fromDateStr(task.date)
+      const end = fromDateStr(task.deadline || task.date)
+      const left = dayDiff(minDate, start) * dayWidth
+      const widthDays = Math.max(1, dayDiff(start, end) + 1)
+      const minimum = unit.value === 'day' ? 27 : unit.value === 'month' ? 14 : 8
+      geometry[task.id] = {
+        left,
+        width: Math.max(dayWidth * 0.9, widthDays * dayWidth, minimum),
+        top: top + ROW_H / 2,
+        color: group.color,
+      }
+      top += ROW_H
+    }
   }
 
-  return groups
+  return { chartWidth, todayOffset, ticks, groups, geometry, totalHeight: top }
 })
 
-const scrollRef = ref<HTMLElement | null>(null)
-
-function scrollToToday() {
-  if (!scrollRef.value) return
-  const center = todayX.value - scrollRef.value.clientWidth / 2
-  scrollRef.value.scrollLeft = Math.max(0, center)
+function statusLabel(task: Task): string {
+  if (task.done || task.status === 'done') return '完了'
+  if (task.status === 'in_progress') return '進行中'
+  return '未着手'
+}
+function statusPct(task: Task): number {
+  if (task.done || task.status === 'done') return 100
+  if (task.status === 'in_progress') return 50
+  return 0
 }
 
-onMounted(() => {
-  nextTick(scrollToToday)
-})
+async function connect(taskId: string) {
+  if (!linkFrom.value) {
+    linkFrom.value = taskId
+    return
+  }
+  if (linkFrom.value === taskId) {
+    linkFrom.value = null
+    return
+  }
+  await tasksStore.updateTask(linkFrom.value, { nextTaskId: taskId })
+  linkFrom.value = null
+}
 
-watch(zoom, () => {
-  nextTick(scrollToToday)
-})
+async function unlink(taskId: string) {
+  await tasksStore.updateTask(taskId, { nextTaskId: null })
+}
 </script>
 
 <template>
-  <div style="display:flex;flex-direction:column;height:100%;background:#FAFAF9">
-    <div
-      style="display:flex;gap:6px;padding:12px 16px;
-        background:white;border-bottom:1px solid #F5F5F4;flex-shrink:0"
-    >
-      <button
-        v-for="item in ZOOM_OPTIONS"
-        :key="item.key"
-        :style="{
-          padding: '6px 16px',
-          borderRadius: '20px',
-          border: 'none',
-          background: zoom === item.key
-            ? 'linear-gradient(135deg,#F97316,#EAB308)'
-            : '#F5F5F4',
-          color: zoom === item.key ? 'white' : '#78716C',
-          fontSize: '13px',
-          fontWeight: '700',
-          cursor: 'pointer',
-          fontFamily: 'inherit',
-        }"
-        type="button"
-        @click="zoom = item.key"
-      >
-        {{ item.label }}
-      </button>
-      <div style="flex:1" />
-      <span style="font-size:12px;color:#A8A29E;align-self:center">
-        {{ today }}
-      </span>
+  <div>
+    <div class="intro">
+      <span>📅 横スクロール・バーをタップで詳細</span>
+      <button v-if="linkFrom" type="button" @click="linkFrom = null">連結キャンセル</button>
+    </div>
+    <div class="units">
+      <button v-for="item in [{ key: 'day', label: '日' }, { key: 'month', label: '月' }, { key: 'year', label: '年' }]" :key="item.key" :class="{ active: unit === item.key }" type="button" @click="unit = item.key as Unit">{{ item.label }}</button>
     </div>
 
-    <div style="flex:1;overflow:hidden;display:flex">
-      <div
-        :style="{
-          width: LABEL_W + 'px',
-          flexShrink: 0,
-          borderRight: '1px solid #F5F5F4',
-          background: 'white',
-          overflowY: 'hidden',
-        }"
-      >
-        <div
-          :style="{
-            height: ROW_H + 'px',
-            borderBottom: '1px solid #F5F5F4',
-            display: 'flex',
-            alignItems: 'center',
-            padding: '0 10px',
-          }"
-        >
-          <span style="font-size:11px;color:#A8A29E;font-weight:600">
-            目標 / タスク
-          </span>
-        </div>
+    <div v-if="!chart" class="empty">
+      スケジュール（開始日）が設定されたタスクがありません。<br>タスクの編集で「期日」を設定すると、ここにバーで表示されます。
+    </div>
 
-        <template v-for="group in groupedGoals" :key="group.goalId ?? 'none'">
-          <div
-            :style="{
-              height: ROW_H + 'px',
-              display: 'flex',
-              alignItems: 'center',
-              padding: '0 10px',
-              background: '#FAFAF9',
-              borderBottom: '1px solid #F5F5F4',
-            }"
-          >
-            <span
-              style="font-size:11px;font-weight:700;color:#EA580C;
-                white-space:nowrap;overflow:hidden;text-overflow:ellipsis"
-            >
-              {{ group.label }}
-            </span>
-          </div>
-
-          <div
-            v-for="task in group.tasks"
-            :key="task.id"
-            :style="{
-              height: ROW_H + 'px',
-              display: 'flex',
-              alignItems: 'center',
-              padding: '0 10px 0 16px',
-              borderBottom: '1px solid #F5F5F4',
-            }"
-          >
-            <span
-              style="font-size:11px;color:#78716C;
-                white-space:nowrap;overflow:hidden;text-overflow:ellipsis"
-            >
-              {{ task.text }}
-            </span>
-          </div>
-        </template>
-
-        <div
-          v-if="groupedGoals.length === 0"
-          style="padding:20px 10px;font-size:12px;color:#A8A29E;text-align:center"
-        >
-          日付付きタスクがありません
-        </div>
-      </div>
-
-      <div
-        ref="scrollRef"
-        style="flex:1;overflow-x:auto;overflow-y:hidden;position:relative;background:white"
-      >
-        <div
-          :style="{
-            width: totalW + 'px',
-            position: 'relative',
-            minHeight: '100%',
-          }"
-        >
-          <div
-            :style="{
-              height: ROW_H + 'px',
-              display: 'flex',
-              position: 'sticky',
-              top: 0,
-              background: 'white',
-              borderBottom: '1px solid #F5F5F4',
-              zIndex: 10,
-            }"
-          >
-            <div
-              v-for="(date, i) in dates"
-              :key="date"
-              :style="{
-                width: dayW + 'px',
-                flexShrink: 0,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                borderRight: date === today
-                  ? '2px solid #EA580C'
-                  : '1px solid #F5F5F4',
-                background: date === today ? '#FFF3E0' : 'transparent',
-              }"
-            >
-              <span
-                v-if="shouldShowLabel(date, i)"
-                :style="{
-                  fontSize: '9px',
-                  color: date === today ? '#EA580C' : '#A8A29E',
-                  fontWeight: date === today ? '700' : '400',
-                  whiteSpace: 'nowrap',
-                }"
-              >
-                {{ dateLabel(date) }}
-              </span>
+    <template v-else>
+      <div class="chart-scroll">
+        <div class="chart" :style="{ minWidth: `${LABEL_W + chart.chartWidth}px` }">
+          <div class="chart-header">
+            <div class="sticky-label header-label" :style="{ width: `${LABEL_W}px` }">Timeline</div>
+            <div class="timeline" :style="{ width: `${chart.chartWidth}px` }">
+              <div v-for="(tick, i) in chart.ticks" :key="`${tick.label}-${i}`" class="tick" :style="{ left: `${tick.offset}px`, borderLeft: i ? '1px solid rgba(28,25,23,.06)' : 'none' }">{{ tick.label }}</div>
             </div>
           </div>
 
-          <div
-            :style="{
-              position: 'absolute',
-              top: ROW_H + 'px',
-              left: todayX + dayW / 2 + 'px',
-              width: '2px',
-              bottom: 0,
-              background: 'rgba(234,88,12,.3)',
-              pointerEvents: 'none',
-              zIndex: 5,
-            }"
-          />
+          <div class="grid" :style="{ left: `${LABEL_W}px` }">
+            <span v-for="(tick, i) in chart.ticks" v-show="i > 0" :key="i" :style="{ left: `${tick.offset}px` }" />
+            <i :style="{ left: `${chart.todayOffset}px` }" />
+          </div>
 
-          <template v-for="group in groupedGoals" :key="group.goalId ?? 'none'">
-            <div
-              :style="{
-                height: ROW_H + 'px',
-                background: '#FAFAF9',
-                borderBottom: '1px solid #F5F5F4',
-                position: 'relative',
-              }"
-            />
-
-            <div
-              v-for="task in group.tasks"
-              :key="task.id"
-              :style="{
-                height: ROW_H + 'px',
-                borderBottom: '1px solid #F5F5F4',
-                position: 'relative',
-              }"
-            >
-              <div
-                v-if="task.date"
-                :style="{
-                  position: 'absolute',
-                  left: dateToX(task.date) + 'px',
-                  top: '6px',
-                  height: ROW_H - 12 + 'px',
-                  width: taskBarW(task) + 'px',
-                  borderRadius: '6px',
-                  background: taskColor(task),
-                  opacity: task.done ? 0.5 : 1,
-                  display: 'flex',
-                  alignItems: 'center',
-                  padding: '0 6px',
-                  overflow: 'hidden',
-                  minWidth: dayW + 'px',
-                  boxSizing: 'border-box',
-                }"
-                :title="task.text"
-              >
-                <span
-                  style="font-size:9px;color:white;font-weight:600;
-                    white-space:nowrap;overflow:hidden;text-overflow:ellipsis"
-                >
-                  {{ task.text }}
-                </span>
-              </div>
-
-              <div
-                v-if="task.deadline"
-                :style="{
-                  position: 'absolute',
-                  left: dateToX(task.deadline) + 'px',
-                  top: '2px',
-                  bottom: '2px',
-                  width: '2px',
-                  background: '#DC2626',
-                  borderRadius: '1px',
-                  zIndex: 4,
-                }"
-                title="締切"
+          <svg :width="chart.chartWidth" :height="chart.totalHeight" class="arrows" :style="{ left: `${LABEL_W}px` }">
+            <defs><marker id="gantt-arrow" marker-width="8" marker-height="8" ref-x="6" ref-y="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" fill="#EA580C" /></marker></defs>
+            <template v-for="task in tasksStore.tasks" :key="task.id">
+              <path
+                v-if="task.nextTaskId && chart.geometry[task.id] && chart.geometry[task.nextTaskId]"
+                :d="`M${(chart.geometry[task.id]?.left ?? 0) + (chart.geometry[task.id]?.width ?? 0)},${chart.geometry[task.id]?.top ?? 0} C${(chart.geometry[task.id]?.left ?? 0) + (chart.geometry[task.id]?.width ?? 0) + 22},${chart.geometry[task.id]?.top ?? 0} ${(chart.geometry[task.nextTaskId]?.left ?? 0) - 22},${chart.geometry[task.nextTaskId]?.top ?? 0} ${chart.geometry[task.nextTaskId]?.left ?? 0},${chart.geometry[task.nextTaskId]?.top ?? 0}`"
+                fill="none" stroke="#EA580C" stroke-width="1.8" stroke-dasharray="3 3" marker-end="url(#gantt-arrow)" opacity=".75"
               />
+            </template>
+          </svg>
+
+          <template v-for="group in chart.groups" :key="group.key">
+            <div class="group-row">
+              <div class="sticky-label group-label" :style="{ width: `${LABEL_W}px`, color: group.color }">{{ group.title }}</div>
+              <div :style="{ width: `${chart.chartWidth}px` }" />
+            </div>
+            <div v-for="task in group.tasks" :key="task.id" class="task-line">
+              <div class="sticky-label task-label" :style="{ width: `${LABEL_W}px` }">{{ task.text }}</div>
+              <div class="task-timeline" :style="{ width: `${chart.chartWidth}px` }">
+                <div class="guide" />
+                <div
+                  v-if="chart.geometry[task.id]"
+                  class="bar"
+                  :class="{ linking: linkFrom === task.id }"
+                  :style="{
+                    left: `${chart.geometry[task.id]?.left ?? 0}px`,
+                    width: `${chart.geometry[task.id]?.width ?? 0}px`,
+                    color: linkFrom === task.id ? 'white' : group.color,
+                    background: linkFrom === task.id ? group.color : `${group.color}26`,
+                    borderColor: group.color,
+                    boxShadow: linkFrom === task.id ? `0 0 0 2px ${group.color}55` : 'none',
+                  }"
+                  @click="emit('openTask', task)"
+                >
+                  <span class="bar-dot" :style="{ borderColor: group.color }" />
+                  <span v-if="unit === 'day'" class="bar-label">{{ statusLabel(task) }}</span>
+                  <span v-if="(chart.geometry[task.id]?.width ?? 0) > 60" class="bar-pct">{{ statusPct(task) }}%</span>
+                  <button v-if="(chart.geometry[task.id]?.width ?? 0) > 50" type="button" title="次のタスクに連結" @click.stop="connect(task.id)">🔗</button>
+                  <button v-if="task.nextTaskId && (chart.geometry[task.id]?.width ?? 0) > 50" type="button" title="連結解除" @click.stop="unlink(task.id)">✕</button>
+                </div>
+              </div>
             </div>
           </template>
         </div>
       </div>
-    </div>
+
+      <div class="legend">
+        <div v-for="group in chart.groups" :key="group.key"><span :style="{ background: group.color }" />{{ group.title }}</div>
+      </div>
+    </template>
   </div>
 </template>
+
+<style scoped>
+.intro{display:flex;align-items:center;justify-content:space-between;margin-bottom:9px;font-size:11px;color:#A8A29E;line-height:1.6}.intro button{font-size:10px;color:#DC2626;background:#FECACA;border:none;border-radius:9px;padding:2px 9px;cursor:pointer;font-family:inherit;font-weight:700}.units{display:flex;background:#FFE4C4;border-radius:11px;padding:3px;margin-bottom:10px;gap:2px}.units button{flex:1;padding:6px 0;font-size:12px;border:none;background:transparent;border-radius:8px;cursor:pointer;color:#A8A29E;font-family:inherit}.units button.active{background:white;color:#EA580C;font-weight:700;box-shadow:0 2px 6px rgba(91,95,239,.15)}.empty{text-align:center;padding:50px 20px;font-size:13px;color:#A8A29E;line-height:1.7}.chart-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch;border-radius:16px;background:white;box-shadow:0 2px 14px rgba(28,25,23,.07);padding-bottom:4px}.chart{position:relative}.chart-header{display:flex;height:34px;border-radius:16px 16px 0 0;background:#FFF3E0}.sticky-label{position:sticky;left:0;z-index:4;flex-shrink:0;background:white;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.header-label{background:#FFF3E0;display:flex;align-items:center;padding:0 12px;font-size:11px;font-weight:700;color:#1C1917}.timeline{position:relative;flex-shrink:0}.tick{position:absolute;top:0;height:34px;display:flex;align-items:center;font-size:10px;color:#78716C;font-weight:600;padding-left:4px;white-space:nowrap}.grid{position:absolute;top:34px;right:0;bottom:0;pointer-events:none}.grid span{position:absolute;top:0;bottom:0;width:1px;background:rgba(28,25,23,.05)}.grid i{position:absolute;top:0;bottom:0;width:2px;background:#EA580C;box-shadow:0 0 6px rgba(234,88,12,.53)}.arrows{position:absolute;top:0;pointer-events:none;overflow:visible}.group-row{display:flex;height:32px;align-items:center;background:white}.group-label{padding:0 12px;font-size:12px;font-weight:800}.task-line{display:flex;height:46px;align-items:center;background:white}.task-label{padding:0 12px;font-size:11px;color:#44403C;font-weight:500}.task-timeline{position:relative;flex-shrink:0;height:46px}.guide{position:absolute;top:50%;left:0;right:0;height:1px;background:rgba(28,25,23,.06)}.bar{position:absolute;top:50%;transform:translateY(-50%);height:26px;border-radius:13px;border:1.5px solid;display:flex;align-items:center;gap:5px;padding:0 7px;cursor:pointer;overflow:hidden;white-space:nowrap}.bar-dot{width:9px;height:9px;border-radius:50%;background:white;border:2px solid;flex-shrink:0}.bar-label,.bar-pct{font-size:9px;font-weight:700;flex-shrink:0}.bar-pct{margin-left:auto}.bar button{background:none;border:none;cursor:pointer;font-size:10px;padding:0;color:inherit;flex-shrink:0}.legend{display:flex;gap:12px;margin-top:10px;flex-wrap:wrap}.legend div{display:flex;align-items:center;gap:5px;font-size:10px;color:#78716C}.legend span{width:9px;height:9px;border-radius:50%}
+</style>

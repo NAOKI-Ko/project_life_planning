@@ -1,37 +1,20 @@
 <script setup lang="ts">
+import { useGoalsStore } from '~/stores/goals'
 import { useTasksStore } from '~/stores/tasks'
 import { useUiStore } from '~/stores/ui'
+import { todayStr } from '~/utils/date'
+import { PRI_LBL } from '~/constants/theme'
 import type { Task, TaskStatus } from '~/types'
 
-const props = defineProps<{
-  task: Task | null
-}>()
-
-const emit = defineEmits<{
-  close: []
-}>()
+const props = defineProps<{ task: Task | null }>()
+const emit = defineEmits<{ close: [] }>()
 
 const tasksStore = useTasksStore()
+const goalsStore = useGoalsStore()
 const ui = useUiStore()
 
-const PRI_COL = ['#DC2626', '#B45309', '#EA580C', '#15803D', '#A8A29E'] as const
-const PRI_LBL = ['最高', '高', '中', '低', 'その他'] as const
-
-const PRIORITIES: Task['pri'][] = [1, 2, 3, 4, 5]
-
-const STATUS_OPTIONS: Array<{ value: TaskStatus, label: string, color: string }> = [
-  { value: 'todo', label: '未着手', color: '#78716C' },
-  { value: 'in_progress', label: '進行中', color: '#EA580C' },
-  { value: 'done', label: '完了', color: '#16A34A' },
-]
-
-type ToggleField = 'routine' | 'deferred'
-
-const TOGGLE_OPTIONS: Array<{ field: ToggleField, label: string, desc: string }> = [
-  { field: 'routine', label: 'ルーティン', desc: '毎日繰り返すタスク' },
-  { field: 'deferred', label: '先送り', desc: '一旦後回しにする' },
-]
-
+const expanded = ref(Boolean(props.task))
+const isSaving = ref(false)
 const form = reactive({
   text: props.task?.text ?? '',
   pri: props.task?.pri ?? 3 as Task['pri'],
@@ -39,326 +22,145 @@ const form = reactive({
   date: props.task?.date ?? '',
   time: props.task?.time ?? '',
   deadline: props.task?.deadline ?? '',
+  goalId: props.task?.goalId ?? '',
   aiEffort: props.task?.aiEffort ?? '',
   routine: props.task?.routine ?? false,
-  deferred: props.task?.deferred ?? false,
 })
 
-const isSaving = ref(false)
-
-const inputStyle = {
-  width: '100%',
-  padding: '11px 14px',
-  borderRadius: '12px',
-  border: '1.5px solid rgba(234,88,12,.2)',
-  fontSize: '14px',
-  fontFamily: 'inherit',
-  outline: 'none',
-  color: '#1C1917',
-  background: 'white',
-  boxSizing: 'border-box' as const,
-}
-
-function optionalValue(value: string) {
+function optional(value: string): string | undefined {
   return value.trim() || undefined
 }
 
-function priColor(pri: Task['pri']) {
-  return PRI_COL[pri - 1] ?? '#A8A29E'
-}
-
-function priLabel(pri: Task['pri']) {
-  return PRI_LBL[pri - 1] ?? 'その他'
-}
-
-async function handleSave() {
+async function save() {
   if (!form.text.trim()) return
   isSaving.value = true
   try {
-    const input = {
+    const done = form.status === 'done'
+    const input: Omit<Task, 'id'> = {
       text: form.text.trim(),
       pri: form.pri,
       status: form.status,
-      date: optionalValue(form.date),
-      time: optionalValue(form.time),
-      deadline: optionalValue(form.deadline),
-      aiEffort: optionalValue(form.aiEffort),
+      date: optional(form.date),
+      time: optional(form.time),
+      deadline: optional(form.deadline),
+      goalId: form.goalId || null,
+      msId: props.task?.msId ?? null,
+      aiEffort: optional(form.aiEffort),
       routine: form.routine,
-      deferred: form.deferred,
+      deferred: props.task?.deferred ?? false,
+      done,
+      completedDate: done ? (props.task?.completedDate ?? todayStr()) : undefined,
+      nextTaskId: props.task?.nextTaskId ?? null,
     }
 
     if (props.task) {
+      const wasDone = props.task.done
       await tasksStore.updateTask(props.task.id, input)
+      if (done && !wasDone) await tasksStore.completeTask(props.task.id)
       ui.showToast('✏️ タスクを更新しました')
     } else {
-      await tasksStore.addTask({
-        ...input,
-        done: false,
-        goalId: null,
-        msId: null,
-      })
-      ui.showToast('➕ タスクを追加しました')
+      const created = await tasksStore.addTask(input)
+      if (done) await tasksStore.completeTask(created.id)
+      ui.showToast(`「${created.text}」を追加しました`)
     }
     emit('close')
   } finally {
     isSaving.value = false
   }
 }
-
-async function handleDelete() {
-  if (!props.task) return
-  if (!confirm('このタスクを削除しますか？')) return
-  await tasksStore.deleteTask(props.task.id)
-  ui.showToast('🗑️ タスクを削除しました')
-  emit('close')
-}
-
-function onOverlayClick(e: MouseEvent) {
-  if (e.target === e.currentTarget) emit('close')
-}
 </script>
 
 <template>
-  <div
-    style="position:fixed;inset:0;background:rgba(0,0,0,.5);
-      z-index:200;display:flex;align-items:flex-end;justify-content:center"
-    @click="onOverlayClick"
-  >
-    <div
-      style="width:100%;max-width:430px;background:white;
-        border-radius:24px 24px 0 0;padding:24px 20px 40px;
-        max-height:90svh;overflow-y:auto"
-    >
-      <div
-        style="width:36px;height:4px;border-radius:2px;
-          background:#E7E5E4;margin:0 auto 20px"
-      />
+  <div class="overlay" @click.self="emit('close')">
+    <div class="sheet">
+      <div class="handle" />
+      <div class="title">{{ task ? 'タスクを編集' : 'タスクを追加' }}</div>
+      <input v-model="form.text" autofocus class="main-input" placeholder="何をしますか？">
 
-      <div
-        style="font-size:16px;font-weight:700;color:#1C1917;
-          margin-bottom:20px"
-      >
-        {{ task ? 'タスクを編集' : 'タスクを追加' }}
-      </div>
+      <button class="details-toggle" type="button" @click="expanded = !expanded">
+        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" :style="{ transform: expanded ? 'rotate(90deg)' : 'none' }"><path d="M9 18l6-6-6-6" /></svg>
+        {{ expanded ? '詳細を閉じる' : '詳細を設定する' }}
+      </button>
 
-      <div style="margin-bottom:16px">
-        <div style="font-size:12px;color:#78716C;font-weight:600;margin-bottom:6px">
-          タスク名 *
-        </div>
-        <input
-          v-model="form.text"
-          placeholder="タスク名を入力..."
-          :style="inputStyle"
-        >
-      </div>
-
-      <div style="margin-bottom:16px">
-        <div style="font-size:12px;color:#78716C;font-weight:600;margin-bottom:8px">
-          優先度
-        </div>
-        <div style="display:flex;gap:6px">
-          <button
-            v-for="p in PRIORITIES"
-            :key="p"
-            :style="{
-              flex: 1,
-              padding: '8px 0',
-              borderRadius: '10px',
-              border: '1.5px solid',
-              borderColor: form.pri === p ? priColor(p) : 'rgba(234,88,12,.15)',
-              background: form.pri === p ? `${priColor(p)}22` : 'white',
-              color: form.pri === p ? priColor(p) : '#A8A29E',
-              fontSize: '11px',
-              fontWeight: '700',
-              cursor: 'pointer',
-              fontFamily: 'inherit',
-            }"
-            type="button"
-            @click="form.pri = p"
-          >
-            {{ priLabel(p) }}
-          </button>
-        </div>
-      </div>
-
-      <div style="margin-bottom:16px">
-        <div style="font-size:12px;color:#78716C;font-weight:600;margin-bottom:8px">
-          ステータス
-        </div>
-        <div style="display:flex;gap:6px">
-          <button
-            v-for="statusOption in STATUS_OPTIONS"
-            :key="statusOption.value"
-            :style="{
-              flex: 1,
-              padding: '8px 0',
-              borderRadius: '10px',
-              border: '1.5px solid',
-              borderColor: form.status === statusOption.value ? statusOption.color : 'rgba(0,0,0,.1)',
-              background: form.status === statusOption.value ? `${statusOption.color}22` : 'white',
-              color: form.status === statusOption.value ? statusOption.color : '#A8A29E',
-              fontSize: '12px',
-              fontWeight: '700',
-              cursor: 'pointer',
-              fontFamily: 'inherit',
-            }"
-            type="button"
-            @click="form.status = statusOption.value"
-          >
-            {{ statusOption.label }}
-          </button>
-        </div>
-      </div>
-
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px">
-        <div>
-          <div style="font-size:12px;color:#78716C;font-weight:600;margin-bottom:6px">
-            日付
-          </div>
-          <input v-model="form.date" type="date" :style="inputStyle">
-        </div>
-        <div>
-          <div style="font-size:12px;color:#78716C;font-weight:600;margin-bottom:6px">
-            時刻
-          </div>
-          <input v-model="form.time" type="time" :style="inputStyle">
-        </div>
-      </div>
-
-      <div style="margin-bottom:16px">
-        <div style="font-size:12px;color:#78716C;font-weight:600;margin-bottom:6px">
-          締切日
-        </div>
-        <input v-model="form.deadline" type="date" :style="inputStyle">
-      </div>
-
-      <div style="margin-bottom:16px">
-        <div style="font-size:12px;color:#78716C;font-weight:600;margin-bottom:6px">
-          見積工数
-        </div>
-        <input
-          v-model="form.aiEffort"
-          placeholder="例: 約30分、1〜2時間"
-          :style="inputStyle"
-        >
-      </div>
-
-      <div style="display:flex;flex-direction:column;gap:12px;margin-bottom:24px">
-        <div
-          v-for="option in TOGGLE_OPTIONS"
-          :key="option.field"
-          style="display:flex;align-items:center;justify-content:space-between;
-            padding:12px 14px;background:#FAFAF9;border-radius:12px"
-        >
-          <div>
-            <div style="font-size:13px;font-weight:600;color:#1C1917">
-              {{ option.label }}
-            </div>
-            <div style="font-size:11px;color:#A8A29E;margin-top:2px">
-              {{ option.desc }}
-            </div>
-          </div>
-          <button
-            :style="{
-              width: '44px',
-              height: '24px',
-              borderRadius: '12px',
-              border: 'none',
-              background: form[option.field]
-                ? 'linear-gradient(135deg,#F97316,#EAB308)'
-                : '#E7E5E4',
-              cursor: 'pointer',
-              position: 'relative',
-              transition: 'background .2s',
-              flexShrink: 0,
-            }"
-            type="button"
-            @click="form[option.field] = !form[option.field]"
-          >
-            <div
+      <div v-if="expanded">
+        <div class="field">
+          <label>ステータス</label>
+          <div class="status-options">
+            <button
+              v-for="item in [
+                { key: 'todo', label: '未着手', color: '#78716C' },
+                { key: 'in_progress', label: '進行中', color: '#EA580C' },
+                { key: 'done', label: '完了', color: '#15803D' },
+              ]"
+              :key="item.key"
               :style="{
-                position: 'absolute',
-                top: '2px',
-                left: form[option.field] ? '22px' : '2px',
-                width: '20px',
-                height: '20px',
-                borderRadius: '50%',
-                background: 'white',
-                transition: 'left .2s',
-                boxShadow: '0 1px 3px rgba(0,0,0,.2)',
+                background: form.status === item.key ? item.color : '#FFE4C4',
+                color: form.status === item.key ? 'white' : '#78716C',
               }"
-            />
+              type="button"
+              @click="form.status = item.key as TaskStatus"
+            >
+              {{ item.label }}
+            </button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>工数（任意）</label>
+          <input v-model="form.aiEffort" placeholder="例：約30分、1〜2時間">
+        </div>
+
+        <div class="two-cols field">
+          <div>
+            <label>優先度</label>
+            <select v-model.number="form.pri">
+              <option v-for="(label, i) in PRI_LBL" :key="label" :value="i + 1">{{ label }}</option>
+            </select>
+          </div>
+          <div>
+            <label>目標</label>
+            <select v-model="form.goalId">
+              <option value="">なし</option>
+              <option v-for="goal in goalsStore.goals" :key="goal.id" :value="goal.id">{{ goal.title }}</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>期日・時間</label>
+          <div class="two-cols">
+            <input v-model="form.date" type="date">
+            <input v-model="form.time" type="time">
+          </div>
+        </div>
+
+        <div class="field deadline">
+          <label>🔴 締め切り</label>
+          <input v-model="form.deadline" type="date">
+        </div>
+
+        <div class="routine-row">
+          <div>
+            <div class="routine-title">🕐 ルーティンタスク</div>
+            <div class="routine-copy">完了後、翌日にリセット</div>
+          </div>
+          <button class="toggle" :class="{ on: form.routine }" type="button" @click="form.routine = !form.routine">
+            <span />
           </button>
         </div>
       </div>
 
-      <button
-        :disabled="!form.text.trim() || isSaving"
-        :style="{
-          width: '100%',
-          padding: '4px 6px 4px 22px',
-          borderRadius: '30px',
-          border: 'none',
-          background: form.text.trim()
-            ? 'linear-gradient(135deg,#F97316,#EAB308)'
-            : '#E7E5E4',
-          color: form.text.trim() ? 'white' : '#A8A29E',
-          fontSize: '14px',
-          fontWeight: '600',
-          cursor: form.text.trim() && !isSaving ? 'pointer' : 'not-allowed',
-          fontFamily: 'inherit',
-          marginBottom: task ? '10px' : '0',
-          height: '50px',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          boxShadow: form.text.trim()
-            ? '0 8px 22px rgba(234,88,12,.3)'
-            : 'none',
-        }"
-        type="button"
-        @click="handleSave"
-      >
-        <span>{{ task ? 'タスクを更新する' : 'タスクを追加する' }}</span>
-        <span
-          :style="{
-            width: '38px',
-            height: '38px',
-            borderRadius: '50%',
-            background: form.text.trim()
-              ? 'rgba(255,255,255,.25)'
-              : 'rgba(168,162,158,.16)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-          }"
-        >
-          <svg
-            width="15"
-            height="15"
-            viewBox="0 0 24 24"
-            fill="none"
-            :stroke="form.text.trim() ? 'white' : '#A8A29E'"
-            stroke-width="2.4"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          >
-            <path d="M5 12h14M13 6l6 6-6 6" />
-          </svg>
-        </span>
-      </button>
-
-      <button
-        v-if="task"
-        style="width:100%;padding:12px 0;border-radius:14px;
-          border:1.5px solid #FCA5A5;background:white;color:#DC2626;
-          font-size:14px;font-weight:600;cursor:pointer;font-family:inherit"
-        type="button"
-        @click="handleDelete"
-      >
-        削除する
-      </button>
+      <div class="actions">
+        <button class="cancel" type="button" @click="emit('close')">キャンセル</button>
+        <button class="save" type="button" :disabled="!form.text.trim() || isSaving" @click="save">
+          <span>保存</span><span class="arrow">→</span>
+        </button>
+      </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.overlay{position:fixed;inset:0;background:rgba(30,27,58,.4);z-index:250;display:flex;align-items:flex-end;justify-content:center}.sheet{background:white;border-radius:24px 24px 0 0;width:100%;max-width:430px;max-height:92svh;overflow-y:auto;padding:16px 18px 30px}.handle{width:36px;height:4px;border-radius:2px;background:rgba(234,88,12,.28);margin:0 auto 16px}.title{font-size:16px;font-weight:700;color:#1C1917;margin-bottom:14px}.main-input,.field input,.field select{width:100%;padding:10px 12px;border:none;background:#FFF3E0;border-radius:11px;font-size:12px;font-family:inherit;color:#1C1917;box-sizing:border-box}.main-input{padding:12px 14px;border-radius:14px;font-size:14px;margin-bottom:12px}.details-toggle{display:flex;align-items:center;gap:5px;background:none;border:none;cursor:pointer;font-size:12px;color:#EA580C;margin-bottom:14px;font-family:inherit;font-weight:600;padding:0}.details-toggle svg{transition:transform .2s}.field{margin-bottom:12px}.field label{font-size:11px;font-weight:600;color:#A8A29E;display:block;margin-bottom:6px}.status-options{display:flex;gap:6px}.status-options button{flex:1;padding:7px 0;border-radius:11px;border:none;font-size:11px;cursor:pointer;font-family:inherit;font-weight:600}.two-cols{display:grid;grid-template-columns:1fr 1fr;gap:8px}.deadline label{color:#DC2626}.deadline input{border:1.5px solid rgba(220,38,38,.2);background:#FECACA}.routine-row{display:flex;align-items:center;justify-content:space-between;padding:9px 12px;background:#FFE4C4;border-radius:12px;margin-bottom:12px}.routine-title{font-size:12px;color:#1C1917;font-weight:600}.routine-copy{font-size:10px;color:#A8A29E}.toggle{width:38px;height:22px;border-radius:11px;border:none;background:rgba(91,95,239,.15);cursor:pointer;position:relative;transition:background .15s}.toggle.on{background:linear-gradient(135deg,#F97316,#EAB308)}.toggle span{position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:white;transition:left .15s;box-shadow:0 1px 4px rgba(0,0,0,.25)}.toggle.on span{left:18px}.actions{display:flex;gap:8px;margin-top:6px}.actions button{border:none;border-radius:13px;cursor:pointer;font-size:13px;font-family:inherit}.cancel{padding:11px 16px;background:rgba(91,95,239,.08);color:#78716C}.save{height:44px;flex:1;padding:4px 4px 4px 20px;background:linear-gradient(135deg,#F97316,#EAB308);color:white;font-weight:600;display:flex;align-items:center;justify-content:space-between}.save:disabled{background:rgba(91,95,239,.15);color:rgba(91,95,239,.4);cursor:not-allowed}.arrow{width:34px;height:34px;border-radius:50%;background:rgba(255,255,255,.25);display:flex;align-items:center;justify-content:center}
+</style>
+

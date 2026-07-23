@@ -15,6 +15,7 @@ export interface Task {
   deferred?: boolean
   aiEffort?: string
   completedDate?: string
+  nextTaskId?: string | null
 }
 
 export interface Milestone {
@@ -100,4 +101,5 @@ export interface Profile {
   targetAge: number
   healthAge: number
   remindersEnabled: boolean
+  reminderTime: string
 }

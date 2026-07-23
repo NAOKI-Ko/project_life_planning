@@ -18,11 +18,11 @@ export const useMemosStore = defineStore('memos', () => {
     return [...memos.value]
       .sort((a, b) => (a.date + a.time < b.date + b.time ? 1 : -1))
       .filter((memo) => {
-        if (
-          searchQuery.value &&
-          !memo.content.toLowerCase().includes(searchQuery.value.toLowerCase())
-        ) {
-          return false
+        const query = searchQuery.value.trim().toLowerCase()
+        if (query) {
+          const matchesContent = memo.content.toLowerCase().includes(query)
+          const matchesTag = memo.tags.some(tag => tag.toLowerCase().includes(query))
+          if (!matchesContent && !matchesTag) return false
         }
         if (activeTag.value && !memo.tags.includes(activeTag.value)) return false
         if (dateFilter.value && memo.date !== dateFilter.value) return false

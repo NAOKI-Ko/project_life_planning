@@ -6,6 +6,7 @@ const DEFAULT_PROFILE: Profile = {
   targetAge: 90,
   healthAge: 75,
   remindersEnabled: true,
+  reminderTime: '08:00',
 }
 
 export const useProfileStore = defineStore('profile', () => {

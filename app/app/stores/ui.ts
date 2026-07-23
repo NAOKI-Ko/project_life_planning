@@ -7,13 +7,33 @@ interface Toast {
   msg: string
 }
 
+export interface ConfirmModalOptions {
+  title: string
+  message: string
+  confirmLabel?: string
+  cancelLabel?: string
+  icon?: string
+  danger?: boolean
+}
+
+interface ConfirmModalState {
+  title: string
+  message: string
+  confirmLabel: string
+  cancelLabel: string
+  icon: string
+  danger: boolean
+}
+
 export const useUiStore = defineStore('ui', () => {
   const tab = ref<Tab>('memo')
   const toasts = ref<Toast[]>([])
   const sideMenuOpen = ref(false)
   const accDeepLink = ref<string | null>(null)
+  const confirmState = ref<ConfirmModalState | null>(null)
 
   let toastId = 0
+  let confirmResolver: ((confirmed: boolean) => void) | null = null
 
   function setTab(t: Tab) {
     tab.value = t
@@ -45,11 +65,34 @@ export const useUiStore = defineStore('ui', () => {
     accDeepLink.value = null
   }
 
+  function confirmModal(options: ConfirmModalOptions): Promise<boolean> {
+    if (confirmResolver) confirmResolver(false)
+    confirmState.value = {
+      title: options.title,
+      message: options.message,
+      confirmLabel: options.confirmLabel ?? '削除',
+      cancelLabel: options.cancelLabel ?? 'キャンセル',
+      icon: options.icon ?? '🗑️',
+      danger: options.danger ?? true,
+    }
+    return new Promise<boolean>((resolve) => {
+      confirmResolver = resolve
+    })
+  }
+
+  function resolveConfirm(confirmed: boolean) {
+    const resolve = confirmResolver
+    confirmResolver = null
+    confirmState.value = null
+    resolve?.(confirmed)
+  }
+
   return {
     tab,
     toasts,
     sideMenuOpen,
     accDeepLink,
+    confirmState,
     setTab,
     showToast,
     dismissToast,
@@ -57,5 +100,7 @@ export const useUiStore = defineStore('ui', () => {
     closeSideMenu,
     setAccDeepLink,
     clearAccDeepLink,
+    confirmModal,
+    resolveConfirm,
   }
 })

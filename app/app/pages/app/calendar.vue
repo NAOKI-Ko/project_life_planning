@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import DayTimeline from '~/components/calendar/DayTimeline.vue'
 import WeekReviewCard from '~/components/calendar/WeekReviewCard.vue'
+import AppPageHeader from '~/components/common/AppPageHeader.vue'
 import { useGoalsStore } from '~/stores/goals'
 import { useJournalStore } from '~/stores/journal'
 import { useLifeplanStore } from '~/stores/lifeplan'
@@ -19,6 +20,10 @@ interface CalendarDay {
   dateStr: string
 }
 
+interface DayTimelineApi {
+  openCreate: (hour?: number) => void
+}
+
 const journalStore = useJournalStore()
 const tasksStore = useTasksStore()
 const skillsStore = useSkillsStore()
@@ -27,7 +32,7 @@ const lifeplanStore = useLifeplanStore()
 const ui = useUiStore()
 
 const today = todayStr()
-const view = ref<View>('month')
+const view = ref<View>('day')
 const selDate = ref(today)
 const calYear = ref(new Date().getFullYear())
 const calMonth = ref(new Date().getMonth())
@@ -46,9 +51,14 @@ const draft = reactive<Omit<JournalEntry, 'date' | 'saved'>>({
 const entry = ref<JournalEntry | null>(null)
 const isSavingJournal = ref(false)
 
-const MOODS = ['😊', '😄', '😁', '😔', '😩'] as const
-const MOOD_LABELS = ['普通', '良い', '最高', '悪い', '最悪'] as const
-const CONDITIONS = ['絶好調', '良い', '普通', '疲れ気味', '不調'] as const
+const MOODS = ['😄', '😊', '😐', '😔', '😣'] as const
+const CONDITIONS = ['絶好調', '良い', '普通', '疲れ気味', 'しんどい'] as const
+const STATIC_SCHEDULE = [
+  { id: 'meeting', time: '09:00', title: 'チームミーティング', color: '#EA580C' },
+  { id: 'lunch', time: '12:00', title: 'ランチ', color: '#15803D' },
+  { id: 'review', time: '15:00', title: '資料レビュー', color: '#B45309' },
+] as const
+const timelineRef = ref<DayTimelineApi | null>(null)
 
 const THEME_ICON: Record<LifeGoal['theme'], string> = {
   キャリア: '💼',
@@ -129,6 +139,9 @@ const isToday = computed(() => selDate.value === today)
 const selectedJournal = computed(() => journalStore.journalMap[selDate.value])
 const selectedFutureTasks = computed(() =>
   tasksStore.tasks.filter(task => !task.done && task.date === selDate.value),
+)
+const selectedCompletedTasks = computed(() =>
+  tasksStore.tasks.filter(task => task.done && task.completedDate === selDate.value),
 )
 
 const selectedDateObj = computed(() => fromDateStr(selDate.value))
@@ -295,13 +308,14 @@ function goMonthFromYear(month: number) {
   loadVisibleMonth()
 }
 
-function showAddTaskToast() {
-  ui.showToast('タスク追加はタスク画面から行えます')
+function openTaskCreator() {
+  timelineRef.value?.openCreate()
 }
 </script>
 
 <template>
   <div style="display:flex;flex-direction:column;height:100%;background:#FFF8F0">
+    <AppPageHeader title="カレンダー" />
     <div style="padding:12px 14px 0;background:white;flex-shrink:0">
       <div
         style="display:flex;background:#FFE4C4;border-radius:12px;
@@ -430,14 +444,14 @@ function showAddTaskToast() {
                 :key="emoji"
                 :style="{
                   fontSize: '20px',
-                  background: draft.mood === MOOD_LABELS[i] ? 'white' : 'rgba(255,255,255,.5)',
-                  border: `1.5px solid ${draft.mood === MOOD_LABELS[i] ? '#EA580C' : 'transparent'}`,
+                  background: draft.mood === emoji ? 'white' : 'rgba(255,255,255,.5)',
+                  border: `1.5px solid ${draft.mood === emoji ? '#EA580C' : 'transparent'}`,
                   borderRadius: '10px',
                   padding: '5px 7px',
                   cursor: 'pointer',
                 }"
                 type="button"
-                @click="draft.mood = MOOD_LABELS[i] ?? ''"
+                @click="draft.mood = emoji"
               >
                 {{ emoji }}
               </button>
@@ -582,12 +596,12 @@ function showAddTaskToast() {
             style="font-size:11px;color:#EA580C;background:none;border:none;
               cursor:pointer;font-family:inherit;font-weight:700"
             type="button"
-            @click="showAddTaskToast"
+            @click="openTaskCreator"
           >
             + タスク追加
           </button>
         </div>
-        <DayTimeline :date-key="selDate" :is-today="isToday" />
+        <DayTimeline ref="timelineRef" :date-key="selDate" :is-today="isToday" />
       </div>
     </div>
 
@@ -759,8 +773,24 @@ function showAddTaskToast() {
             </div>
           </div>
         </div>
+        <div
+          v-for="item in STATIC_SCHEDULE"
+          :key="item.id"
+          style="display:flex;align-items:center;gap:7px;font-size:12px;
+            color:#1C1917;margin-bottom:4px;padding:5px 8px;background:white;border-radius:9px"
+        >
+          <span :style="{ width: '3px', height: '14px', borderRadius: '2px', background: item.color }" />
+          {{ item.time }} {{ item.title }}
+        </div>
+        <div
+          v-for="task in selectedCompletedTasks"
+          :key="task.id"
+          style="font-size:12px;color:#44403C;padding:3px 0;display:flex;gap:6px"
+        >
+          <span style="color:#15803D">✓</span>{{ task.text }}
+        </div>
         <button
-          v-else
+          v-if="!selectedJournal?.saved"
           style="width:100%;margin-top:9px;padding:9px 0;background:#FFE4C4;
             color:#EA580C;border:none;border-radius:11px;cursor:pointer;
             font-size:12px;font-weight:700;font-family:inherit"
@@ -772,7 +802,7 @@ function showAddTaskToast() {
       </div>
 
       <div
-        v-else
+        v-else-if="!isToday"
         style="padding:14px;border-radius:16px;background:rgba(234,88,12,.05)"
       >
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:9px">
